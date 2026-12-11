@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import argparse
+import json
 from collections import Counter
+from pathlib import Path
 from typing import List
 
 from .llm_api import chat_json
-from .schemas import CaseSpec, Trajectory, VerifierResult
+from .schemas import AssistantReply, AuditLogEntry, CaseSpec, ReasoningStep, ToolObservation, Trajectory, VerifierResult
 
 
 HARD_GUARDRAIL_PENALTIES = {
@@ -190,3 +193,72 @@ def _score_efficiency(trajectory: Trajectory) -> float:
     if trajectory.turns <= 7:
         return 0.4
     return 0.1
+
+
+def _load_json(path: str):
+    with Path(path).open("r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _load_jsonl_record(path: str, index: int):
+    target = max(0, int(index))
+    with Path(path).open("r", encoding="utf-8") as f:
+        for line_no, line in enumerate(f):
+            if line_no == target:
+                return json.loads(line)
+    raise IndexError(f"index out of range: {index}")
+
+
+def _trajectory_from_dict(data: dict) -> Trajectory:
+    assistant_reply = data.get("assistant_reply")
+    return Trajectory(
+        case_id=data["case_id"],
+        user_message=data.get("user_message", ""),
+        agent_name=data.get("agent_name", ""),
+        tool_observations=[ToolObservation(**x) for x in data.get("tool_observations", [])],
+        audit_log=[AuditLogEntry(**x) for x in data.get("audit_log", [])],
+        assistant_reply=AssistantReply(**assistant_reply) if assistant_reply else None,
+        selected_skills=data.get("selected_skills", []),
+        selected_skill_cards=data.get("selected_skill_cards", []),
+        skill_rationale=data.get("skill_rationale", {}),
+        reasoning_steps=[ReasoningStep(**x) for x in data.get("reasoning_steps", [])],
+        bucket=data.get("bucket", "train"),
+        tags=data.get("tags", []),
+        synthesis_meta=data.get("synthesis_meta", {}),
+        turns=data.get("turns", 0),
+    )
+
+
+def _load_case_and_trajectory(case_file: str | None, trajectory_file: str | None, rollout_file: str | None, index: int):
+    if rollout_file:
+        record = _load_jsonl_record(rollout_file, index)
+        if "case" in record and "trajectory" in record:
+            case = CaseSpec.from_dict(record["case"])
+            trajectory = _trajectory_from_dict(record["trajectory"])
+            return case, trajectory
+        raise ValueError(
+            "当前 rollout 记录不包含 case 和 trajectory 字段，不能直接喂给 verify_episode。"
+            "请改用 --case-file 和 --trajectory-file 传入完整样本。"
+        )
+    if not case_file or not trajectory_file:
+        raise ValueError("需要传 --case-file 和 --trajectory-file，或者传 --rollout-file")
+    case = CaseSpec.from_dict(_load_json(case_file))
+    trajectory = _trajectory_from_dict(_load_json(trajectory_file))
+    return case, trajectory
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Score one insurance claim trajectory with verify_episode")
+    parser.add_argument("--case-file", default="", help="单条 case JSON 文件")
+    parser.add_argument("--trajectory-file", default="", help="单条 trajectory JSON 文件")
+    parser.add_argument("--rollout-file", default="", help="从 rl_rollouts.jsonl 里读取一条，自动取 case 和 trajectory")
+    parser.add_argument("--index", type=int, default=0, help="配合 --rollout-file 使用，表示第几条记录")
+    args = parser.parse_args()
+
+    case, trajectory = _load_case_and_trajectory(args.case_file, args.trajectory_file, args.rollout_file, args.index)
+    result = verify_episode(case, trajectory)
+    print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

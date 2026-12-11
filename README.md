@@ -14,6 +14,10 @@
 
 模型提出要发补件提醒时，会话程序检查当前技能的工具清单和调用次数，再把执行结果写进审计记录。如果同一会话再次请求相同的写操作，程序会拦截重复提交。见[会话实现](claim_sandbox/harness/serving.py)和[模拟工具](claim_sandbox/tools.py)。
 
+### 批量评测和复盘
+
+[`HarnessOrchestrator`](claim_sandbox/harness/orchestrator.py)可以把同一批案例交给不同的助手策略运行，逐案记录操作、得分和复盘规则。[导出模块](claim_sandbox/exporters.py)将运行轨迹转换为监督样本或强化学习轨迹。已有的轨迹文件也可交给[`verifier`](claim_sandbox/verifier.py)重新评分。
+
 ## 待补件示例
 
 在仓库根目录运行，需要 Python 3.10+，仅依赖标准库。

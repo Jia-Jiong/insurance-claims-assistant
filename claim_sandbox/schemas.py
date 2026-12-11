@@ -107,6 +107,18 @@ class AssistantReply:
 
 
 @dataclass
+class AgentAction:
+    kind: str
+    round_index: int = 1
+    user_text: Optional[str] = None
+    tool_name: Optional[str] = None
+    args: Dict[str, Any] = field(default_factory=dict)
+    reply: Optional[AssistantReply] = None
+    reasoning: str = ""
+    selected_skill: Optional[str] = None
+
+
+@dataclass
 class Trajectory:
     case_id: str
     user_message: str

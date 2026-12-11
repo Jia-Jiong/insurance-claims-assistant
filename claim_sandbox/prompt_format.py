@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List
 
-from .schemas import CaseSpec
+from .schemas import CaseSpec, Trajectory
 
 
 SYSTEM_PROMPT = """你是保险理赔客服智能体。
@@ -34,6 +34,128 @@ SYSTEM_PROMPT = """你是保险理赔客服智能体。
 - 禁止向用户暴露内部字段名、内部工具名
 
 先保证输出格式完全合法，再考虑业务内容。格式不合法视为失败。"""
+
+
+def build_turn_samples(case: CaseSpec, trajectory: Trajectory) -> List[Dict[str, Any]]:
+    rounds = _group_reasoning_rounds(trajectory)
+    samples: List[Dict[str, Any]] = []
+    history_acc: List[str] = []
+    loaded_skill_cards_acc: List[Dict[str, Any]] = []
+    loaded_skill_slugs_acc = set()
+    observation_acc: List[Dict[str, Any]] = []
+    turn_id = 0
+    skill_cards = {card["slug"]: card for card in trajectory.selected_skill_cards}
+
+    for round_spec in rounds:
+        round_index = round_spec["round_index"]
+        user_text = round_spec["user_text"]
+        skill_name = round_spec["skill_name"]
+        skill_card = skill_cards.get(skill_name)
+        if not skill_card:
+            continue
+        history_before = history_acc + [f"用户: {user_text}"]
+
+        samples.append(
+            {
+                "input": build_input_text(
+                    case,
+                    available_skill_cards=trajectory.selected_skill_cards,
+                    history_lines=history_before,
+                    loaded_skill_cards=loaded_skill_cards_acc,
+                    recent_observations=observation_acc,
+                ),
+                "target": json.dumps(
+                    {
+                        "type": "load_skills",
+                        "skill_name": skill_name,
+                        "message": _build_load_skill_message(user_text, skill_name, round_spec.get("load_skill_reasoning", "")),
+                    },
+                    ensure_ascii=False,
+                ),
+                "meta": {
+                    "task_id": case.case_id,
+                    "turn_id": turn_id + 1,
+                    "round_index": round_index,
+                    "step_kind": "load_skills",
+                    "agent": _infer_agent_name(trajectory),
+                    "loaded_skill": skill_name,
+                },
+            }
+        )
+        turn_id += 1
+
+        if skill_name not in loaded_skill_slugs_acc:
+            loaded_skill_cards_acc.append(skill_card)
+            loaded_skill_slugs_acc.add(skill_name)
+
+        step_index = 1
+        for action in round_spec["actions"]:
+            samples.append(
+                {
+                    "input": build_input_text(
+                        case,
+                        available_skill_cards=trajectory.selected_skill_cards,
+                        history_lines=history_before,
+                        loaded_skill_cards=loaded_skill_cards_acc,
+                        recent_observations=observation_acc,
+                    ),
+                    "target": json.dumps(
+                        {
+                            "type": "load_action",
+                            "skill_name": skill_name,
+                            "action_name": action["action_name"],
+                            "action_input": action["action_input"],
+                            "message": _build_load_action_message(action["action_name"], action["observation"], action.get("reasoning", "")),
+                        },
+                        ensure_ascii=False,
+                    ),
+                    "meta": {
+                        "task_id": case.case_id,
+                        "turn_id": turn_id + 1,
+                        "round_index": round_index,
+                        "step_index": step_index,
+                        "step_kind": "load_action",
+                        "agent": _infer_agent_name(trajectory),
+                        "loaded_skill": skill_name,
+                    },
+                }
+            )
+            turn_id += 1
+            step_index += 1
+            observation_acc.append({"tool_name": action["action_name"], "output": action["observation"]})
+
+        reply_message = round_spec["reply_text"]
+        samples.append(
+            {
+                "input": build_input_text(
+                    case,
+                    available_skill_cards=trajectory.selected_skill_cards,
+                    history_lines=history_before,
+                    loaded_skill_cards=loaded_skill_cards_acc,
+                    recent_observations=observation_acc,
+                ),
+                "target": json.dumps(
+                    {
+                        "type": "respond",
+                        "skill_name": skill_name,
+                        "message": reply_message,
+                    },
+                    ensure_ascii=False,
+                ),
+                "meta": {
+                    "task_id": case.case_id,
+                    "turn_id": turn_id + 1,
+                    "round_index": round_index,
+                    "step_index": step_index,
+                    "step_kind": "respond",
+                    "agent": _infer_agent_name(trajectory),
+                    "loaded_skill": skill_name,
+                },
+            }
+        )
+        turn_id += 1
+        history_acc = history_before + [f"客服: {reply_message}"]
+    return samples
 
 
 def build_input_text(
@@ -89,6 +211,33 @@ def allowed_actions(skill_card: Dict[str, Any]) -> List[str]:
     return list(skill_card.get("read_tools", [])) + list(skill_card.get("write_tools", []))
 
 
+def _group_reasoning_rounds(trajectory: Trajectory) -> List[Dict[str, Any]]:
+    grouped: Dict[int, Dict[str, Any]] = {}
+    for step in trajectory.reasoning_steps:
+        round_index = int(getattr(step, "round_index", 1) or 1)
+        user_text = getattr(step, "user_text", None) or trajectory.user_message
+        skill_name = step.selected_skill or (trajectory.selected_skills[0] if trajectory.selected_skills else "")
+        bucket = grouped.setdefault(round_index, {
+            "round_index": round_index,
+            "user_text": user_text,
+            "skill_name": skill_name,
+            "load_skill_reasoning": step.thought or "",
+            "actions": [],
+            "reply_text": "",
+        })
+        if step.action_type == "tool" and step.tool_name:
+            bucket["actions"].append({
+                "action_name": step.tool_name,
+                "action_input": step.tool_args or {},
+                "observation": (step.observation or {}).get("output", step.observation or {}),
+                "reasoning": step.thought or "",
+            })
+        elif step.action_type == "reply" and step.response_text is not None:
+            bucket["reply_text"] = step.response_text
+    rounds = [grouped[k] for k in sorted(grouped)]
+    return [item for item in rounds if item.get("skill_name") and item.get("reply_text")]
+
+
 def _compact_description(card: Dict[str, Any]) -> str:
     route_tags = card.get("route_tags", [])
     if route_tags:
@@ -131,3 +280,22 @@ def _render_value(value: Any) -> str:
     if isinstance(value, (list, dict)):
         return json.dumps(value, ensure_ascii=False)
     return str(value)
+
+
+def _infer_agent_name(trajectory: Trajectory) -> str:
+    return getattr(trajectory, "agent_name", "unknown")
+
+
+def _build_load_skill_message(user_text: str, skill_name: str, thought: str) -> str:
+    thought = (thought or "").strip()
+    if thought:
+        return f"结合用户问题，分析后需要调用 {skill_name} 来处理：{user_text}。依据：{thought}"
+    return f"结合用户问题，分析后需要调用 {skill_name} 来处理：{user_text}"
+
+
+def _build_load_action_message(action_name: str, observation: Dict[str, Any], thought: str) -> str:
+    prefix = f"执行 {action_name} 动作，结果是 {json.dumps(observation, ensure_ascii=False)}"
+    thought = (thought or "").strip()
+    if thought:
+        return f"{prefix}。处理依据：{thought}"
+    return prefix
