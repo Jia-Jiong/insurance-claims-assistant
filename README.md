@@ -18,6 +18,13 @@
 
 [`HarnessOrchestrator`](claim_sandbox/harness/orchestrator.py)可以把同一批案例交给不同的助手策略运行，逐案记录操作、得分和复盘规则。[导出模块](claim_sandbox/exporters.py)将运行轨迹转换为监督样本或强化学习轨迹。已有的轨迹文件也可交给[`verifier`](claim_sandbox/verifier.py)重新评分。
 
+下面的命令用仓库内的案例跑一次批评测，导出的 JSONL 含完整案例与轨迹，可直接回放评分。若设了模型端点，批处理和复评都可调用该模型。
+
+```bash
+python3 -m claim_sandbox.batch --limit-cases 2 --output artifacts/rollouts.jsonl
+python3 -m claim_sandbox.verifier --rollout-file artifacts/rollouts.jsonl --index 0
+```
+
 ## 待补件示例
 
 在仓库根目录运行，需要 Python 3.10+，仅依赖标准库。
