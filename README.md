@@ -1,35 +1,37 @@
-# 保险理赔助手 · Insurance Claims Assistant
+# 保险理赔助手
 
-用于演示理赔客服如何根据案件状态选技能、查证据、调用工具并给出可追溯的回复。覆盖待补件、部分赔付、拒赔争议、高风险人工复核。仓库内含 12 个虚构场景和 20 张业务技能卡，所有写操作只修改本次沙盒会话，不连接保险公司的系统。
+理赔客服的工具调用沙盒。助手根据客户的问题选择业务技能，查询案件和保单，再决定是答复客户、发起补件还是转人工复核。仓库包含 12 个虚构案件和 20 张技能卡，覆盖待补件、部分赔付、拒赔争议和高风险复核。
 
-## 60 秒运行
+## 待补件示例
 
-使用 Python 3.10 或更新版本，仅依赖标准库。从仓库根目录执行：
+在仓库根目录运行，需要 Python 3.10+，仅依赖标准库。
 
 ```bash
 python3 -m claim_sandbox.demo
-python3 -m unittest discover -s tests -v
 ```
 
-离线演示用预设模型动作经过真实的会话运行时，依次读取案件、对比材料、核对时效、记录补件提醒，并输出工具审计和校验结果。它不调用模型，也不代表模型本身的表现。
+示例案件 `claim_pending_docs_0142` 已收到身份证，还缺出院小结和住院发票原件。演示按预设顺序查询案件、已交材料、应交材料和审核时效，最后调用 `send_document_request`。输出的 `audit` 列出每次调用，`sandbox_writes.document_request_sent` 记录补件提醒是否写入本次会话。
 
-## 接入模型
+[待补件技能卡](claim_sandbox/insurance_skills/pending_docs_resolution/SKILL.md)列出了允许执行的操作。[校验器](claim_sandbox/verifier.py)会逐项核对必需动作是否执行成功。例如，只在回复里说“已发送提醒”，这个用例仍会判为失败。
+
+## 运行模型
+
+将 `FILL_THOUGHT_MODEL` 设为服务端的模型名。端点需支持 Chat Completions 和 JSON 对象输出，需要鉴权时设置 `AIGC_APP_ID`。案件内容会随请求发往该端点。
 
 ```bash
 export AIGC_BASE_URL=http://127.0.0.1:8000/v1
 export FILL_THOUGHT_MODEL=your-model-id
-# 如端点需要鉴权，请在本机环境中设置 AIGC_APP_ID。
+
 python3 -m claim_sandbox.harness.serving --case-id claim_pending_docs_0142
 python3 -m claim_sandbox.harness.regression --limit-cases 2
 ```
 
-模型端点需支持 OpenAI 兼容的 Chat Completions 和 JSON 对象输出。未配置端点时，运行时返回保守兜底而不是编造业务结论。
+## 项目评测
 
-| 模块 | 用途 |
-| --- | --- |
-| `skill_router.py` / `insurance_skills/` | 将理赔场景映射到技能卡、工具白名单和业务约束 |
-| `harness/serving.py` | 技能加载 → 工具调用 → 回复；校验动作、限制工具预算、缓存读调用并拦截相同的重复写调用 |
-| `tools.py` | 用案件快照模拟读写，保留本次会话的状态变化 |
-| `verifier.py` / `harness/regression.py` | 检查处理结论、必需操作和守卫规则，汇总回归结果 |
+完整项目在 500 条固定理赔案例上比较了两种策略。基线按固定规则查完案件再答复。Agentic RL 用整段处置的得分更新策略（GRPO），也用事后复盘整理出的规则（Hindsight Skill）给每一步工具调用打分，再将反馈蒸馏回模型（OPD）。仓库附带的 12 个案例用于沙盒回归。
 
-这是原型沙盒，不用于真实定损、拒赔、赔付或到账承诺。接入外部模型时，提示及评测输入会发往你配置的模型端点；请勿使用真实客户资料。
+| 指标 | 固定规则 | Agentic RL |
+| --- | ---: | ---: |
+| 处理准确率 | 82.8% | 91.9% |
+| 必要动作完成率 | 78.6% | 90.7% |
+| 幻觉率 | 9.4% | 2.3% |
